@@ -1,0 +1,41 @@
+:root {
+  font:400 16px/1.5 Inter, system-ui, sans-serif;
+  color:#18263f;
+  background:#f5f7fb;
+  --pp-mono:'IBM Plex Mono',monospace;
+}
+body,h1,p { margin:0 }
+* { box-sizing:border-box }
+header, .heading, footer, footer span, .brand, .stamp, header a, .heading button { display:flex; align-items:center }
+header, .heading, footer { justify-content:space-between }
+footer span, .brand, .stamp, header a, .heading button { gap:8px }
+header {
+  background:white;
+  border-bottom:1px solid #e1e5ed;
+  padding:0 max(calc((100vw - 1140px) / 2), 5vw);
+  min-height:72px;
+}
+.brand { font-size:21px; font-weight:700; letter-spacing:-.9px }
+.stamp { width:34px; height:34px; justify-content:center; background:#3855d9; color:white; border-radius:10px }
+header a,.heading button { color:#415575; font:500 14px Inter,sans-serif; text-decoration:none; min-height:42px }
+.heading button { padding:8px 14px; cursor:pointer; background:white; border:1px solid #dfe4ea; border-radius:8px }
+header a:hover,.heading button:hover { color:#324cc7 }
+main { width:min(1140px,90%); margin:clamp(36px,6vh,80px) auto 24px; display:grid; grid-template-columns:repeat(12,minmax(0,1fr)) }
+main>* { grid-column:1/-1 }
+.heading { gap:16px; margin-bottom:26px }
+h1 { font-size:clamp(29px,3vw,38px); line-height:1.14; letter-spacing:-1.6px; font-weight:600 }
+p { font-size:15px; color:#5c6e87; margin-top:10px }
+.pp { box-shadow:0 6px 24px #17284b07 }
+.pp tbody tr:first-child td:not([data-kind]):not([data-anchor=true]) { background:#f9fafd; font-weight:600 }
+.pp td:nth-child(3) { font:500 13px/1.45 var(--pp-mono) }
+footer { margin-top:16px; color:#58677e; font-size:13px }
+kbd { font:500 11px var(--pp-mono); background:white; border:1px solid #dae1eb; padding:2px 6px; border-radius:5px }
+@media(max-width:650px) {
+  main { width:94%; margin-top:24px }
+  header { padding-inline:4%; min-height:60px }
+  .heading { align-items:start; gap:8px; margin-bottom:18px; padding:0 4px }
+  .heading button { min-height:32px; font-size:13px; padding:6px 10px }
+  h1 { font-size:25px; letter-spacing:-1.1px }
+  p { font-size:13px }
+  footer { margin:12px 4px; font-size:11px }
+}
