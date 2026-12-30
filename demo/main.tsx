@@ -1,12 +1,12 @@
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ClipboardPaste, Github, Layers, RotateCcw } from 'lucide-react'
+import { ClipboardPaste, Github, Layers, Redo2, RotateCcw, Undo2 } from 'lucide-react'
 import '@fontsource/inter/latin-400.css'
 import '@fontsource/inter/latin-500.css'
 import '@fontsource/inter/latin-600.css'
 import '@fontsource/inter/latin-700.css'
 import '@fontsource/ibm-plex-mono/latin-500.css'
-import { PastePatch, type Start } from '../src'
+import { PastePatch, usePasteHistory, type Start } from '../src'
 import '../src/style.css'
 import './app.css'
 
@@ -26,11 +26,11 @@ const example = [
 ].map(row => row.join('\t')).join('\n')
 
 function App() {
-  const [rows, setRows] = useState(original)
+  const history = usePasteHistory(original, 10)
   const [start, setStart] = useState<Start>([1, 1])
   const [version, setVersion] = useState(0)
   function reset() {
-    setRows(original)
+    history.reset()
     setStart([1, 1])
     setVersion(n => n + 1)
   }
@@ -45,11 +45,20 @@ function App() {
         <div className="heading">
           <div>
             <h1>Press schedule</h1>
-            <p>Preview a 3 × 4 paste at B2, or select a cell and paste your own data.</p>
+            <p>Review each change before applying it. The header row stays protected.</p>
           </div>
-          <button onClick={reset}><RotateCcw size={15}/> Reset</button>
+          <div className="history">
+            <button type="button" disabled={!history.canUndo} onClick={history.undo} aria-label="Undo paste" title="Undo paste">
+              <Undo2 size={16}/> <span>Undo</span>
+            </button>
+            <button type="button" disabled={!history.canRedo} onClick={history.redo} aria-label="Redo paste" title="Redo paste">
+              <Redo2 size={16}/> <span>Redo</span>
+            </button>
+            <button type="button" onClick={reset} title="Reset the sheet" aria-label="Reset"><RotateCcw size={15}/> <span>Reset</span></button>
+          </div>
         </div>
-        <PastePatch key={version} rows={rows} start={start} onStartChange={setStart} onApply={setRows}
+        <PastePatch key={version} rows={history.rows} start={start} onStartChange={setStart} onApply={history.commit}
+          isReadOnly={row => row === 0}
           example={example} caption="Press schedule" />
         <footer>
           <span><Layers size={15}/>7 rows × 6 columns</span>

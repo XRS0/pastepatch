@@ -11,19 +11,48 @@ export type PastePatchProps = {
   onStartChange?: (start: Start) => void
   example?: string
   caption?: string
+  isReadOnly?: (row: number, column: number) => boolean
+  defaultSkipBlanks?: boolean
+  defaultFillEmptyOnly?: boolean
 }
 
-type Kind = 'replace' | 'add' | 'clear' | 'same' | 'skip'
-type CellChange = { kind: Kind; old: string; next: string }
+export type EditKind = 'replace' | 'add' | 'clear'
+export type ReviewKind = EditKind | 'same' | 'skip' | 'locked'
+export type PasteCell = {
+  row: number
+  column: number
+  address: string
+  kind: ReviewKind
+  old: string
+  proposed: string
+  included: boolean
+  reason?: 'blank' | 'occupied' | 'protected' | 'manual'
+}
+export type PastePlan = {
+  cells: PasteCell[][]
+  edits: PasteCell[]
+  counts: Record<ReviewKind, number>
+}
+export type PasteRules = {
+  skipBlanks?: boolean
+  fillEmptyOnly?: boolean
+  isReadOnly?: PastePatchProps['isReadOnly']
+  /** Absolute A1 addresses withheld from this paste. */
+  exclude?: ReadonlySet<string>
+}
 type Draft = { source: Matrix; row: number; column: number; patch: Matrix }
 
-const names: Record<Kind, string> = {
-  replace: 'Replaced', add: 'Added', clear: 'Cleared', same: 'Unchanged', skip: 'Skipped',
+const names: Record<ReviewKind, string> = {
+  replace: 'Replaced', add: 'Added', clear: 'Cleared', same: 'Unchanged', skip: 'Skipped', locked: 'Protected',
 }
-const signs: Record<Kind, string> = {
-  replace: '→', add: '+', clear: '−', same: '=', skip: '↷',
+const signs: Record<ReviewKind, string> = {
+  replace: '→', add: '+', clear: '−', same: '=', skip: '↷', locked: '·',
 }
-const kinds = Object.keys(names) as Kind[]
+const kinds = Object.keys(names) as ReviewKind[]
+
+function addressOf(row: number, column: number) {
+  return columnLabel(column) + (row + 1)
+}
 
 function columnLabel(index: number) {
   let label = ''
@@ -37,7 +66,22 @@ function rectangular(rows: Matrix) {
   return Boolean(rows[0]?.length) && rows.every(row => row.length === rows[0].length)
 }
 
-/** A terminal record separator belongs to the clipboard format, not a new row. */
+function validTable(rows: Matrix, [row, column]: Start) {
+  return rectangular(rows) && Number.isInteger(row) && Number.isInteger(column) &&
+    row >= 0 && row < rows.length && column >= 0 && column < rows[0].length
+}
+
+function checkBounds(rows: Matrix, origin: Start, patch: Matrix) {
+  if (!validTable(rows, origin)) throw new Error('Provide a non-empty rectangular table and a valid start cell.')
+  if (!rectangular(patch)) throw new Error('Every pasted row must contain the same number of columns.')
+  const [row, column] = origin
+  if (row + patch.length > rows.length || column + patch[0].length > rows[0].length) {
+    throw new Error('The ' + patch.length + ' × ' + patch[0].length + ' selection does not fit at ' +
+      addressOf(row, column) + '. Choose a cell closer to the top left.')
+  }
+}
+
+/** A terminal record separator belongs to the clipboard format. */
 export function parseTSV(text: string): string[][] {
   if (!text.length) throw new Error('Paste a tab-separated range from a spreadsheet.')
   const input = text.replace(/\r\n?/g, '\n').replace(/\n$/, '')
@@ -50,40 +94,128 @@ export function parseTSV(text: string): string[][] {
   return parsed.data
 }
 
-function compare(old: string, next: string, skip: boolean): CellChange {
-  const kind: Kind = next === '' && skip ? 'skip' : old === next ? 'same' :
-    old === '' ? 'add' : next === '' ? 'clear' : 'replace'
-  return { kind, old, next: kind === 'skip' ? old : next }
+/** Compute absolute coordinates once. The UI and headless API use the same decisions. */
+export function planPaste(rows: Matrix, start: Start, patch: Matrix, rules: PasteRules = {}): PastePlan {
+  checkBounds(rows, start, patch)
+  const counts: PastePlan['counts'] = { replace: 0, add: 0, clear: 0, same: 0, skip: 0, locked: 0 }
+  const edits: PasteCell[] = []
+  const cells = patch.map((line, r) => line.map((proposed, c) => {
+    const row = start[0] + r
+    const column = start[1] + c
+    const address = addressOf(row, column)
+    const old = rows[row][column]
+    const reason = rules.isReadOnly?.(row, column) ? 'protected' :
+      old === proposed ? undefined :
+      rules.skipBlanks && proposed === '' ? 'blank' :
+      rules.fillEmptyOnly && old !== '' ? 'occupied' :
+      rules.exclude?.has(address) ? 'manual' : undefined
+    const kind = reason === 'protected' ? 'locked' : reason ? 'skip' :
+      old === proposed ? 'same' : old === '' ? 'add' : proposed === '' ? 'clear' : 'replace'
+    const cell: PasteCell = {
+      row, column, address, old, proposed, reason, kind,
+      included: kind === 'replace' || kind === 'add' || kind === 'clear',
+    }
+    counts[kind]++
+    if (cell.included) edits.push(cell)
+    return cell
+  }))
+  return { cells, edits, counts }
 }
 
-function ReviewCell({ change }: { change: CellChange }) {
-  const { old, next, kind } = change
-  return <div className="pp-change">
-    <span className="pp-sign" aria-hidden>{signs[kind]}</span>
-    <div>
-      <span className="pp-sr">{names[kind]} </span>
-      {(kind === 'replace' || kind === 'clear') && <del>{old}</del>}
-      {kind !== 'clear' && <span>{next || '—'}</span>}
-    </div>
-  </div>
+/** Apply an approved edit set atomically. Reversal checks the proposed value first. */
+export function applyEdits(rows: Matrix, edits: readonly PasteCell[], reverse = false): string[][] {
+  if (!rectangular(rows)) throw new Error('Provide a non-empty rectangular table.')
+  const seen = new Set<string>()
+  for (const cell of edits) {
+    const { row, column, proposed, old, included, kind } = cell
+    if (!included || (kind !== 'add' && kind !== 'clear' && kind !== 'replace')) continue
+    if (!Number.isInteger(row) || !Number.isInteger(column) || row < 0 || column < 0 ||
+      row >= rows.length || column >= rows[0].length) throw new Error('Edit outside the current table.')
+    const key = addressOf(row, column)
+    if (seen.has(key)) throw new Error('Duplicate edit at ' + key + '.')
+    if (rows[row][column] !== (reverse ? proposed : old)) {
+      throw new Error('The value at ' + key + ' changed. Review the current table before applying edits.')
+    }
+    seen.add(key)
+  }
+  const next = rows.map(line => [...line])
+  for (const cell of edits) {
+    if (cell.included && ['replace','clear','add'].includes(cell.kind)) {
+      next[cell.row][cell.column] = reverse ? cell.old : cell.proposed
+    }
+  }
+  return next
+}
+
+type History = { past: string[][][]; present: string[][]; future: string[][][] }
+
+/** Manage a client-side editing session, keeping at most limit earlier matrices. */
+export function usePasteHistory(initial: Matrix, limit = 20) {
+  const size = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 20
+  const fresh = (rows: Matrix): History => ({ past: [], present: rows.map(line => [...line]), future: [] })
+  const [history, setHistory] = useState<History>(() => fresh(initial))
+  return {
+    rows: history.present,
+    canUndo: history.past.length > 0,
+    canRedo: history.future.length > 0,
+    commit: (next: string[][]) => setHistory(state => ({
+      past: size ? [...state.past, state.present].slice(-size) : [],
+      present: next,
+      future: [],
+    })),
+    undo: () => setHistory(({ past, present, future }) => past.length
+      ? { past: past.slice(0, -1), present: past[past.length - 1], future: [present, ...future] }
+      : { past, present, future }),
+    redo: () => setHistory(({ past, present, future }) => future.length
+      ? { past: size ? [...past, present].slice(-size) : [], present: future[0], future: future.slice(1) }
+      : { past, present, future }),
+    reset: (next: Matrix = initial) => setHistory(fresh(next)),
+  }
+}
+
+function ReviewCell({ cell, toggle }: { cell: PasteCell; toggle: () => void }) {
+  const { address, old, proposed, included, reason, kind } = cell
+  const editable = included || reason === 'manual'
+  const details = address + ' · ' + (old || 'empty') + ' → ' + (proposed || 'empty')
+  if (!editable) {
+    const note = reason === 'blank' ? 'Blank skipped' : reason === 'occupied' ? 'Existing value kept' : names[kind]
+    return <span className="pp-change" title={note + ' · ' + details}>
+      <span className="pp-sign" aria-hidden>{signs[kind]}</span>
+      <span><span className="pp-sr">{note} </span>{old || '—'}</span>
+    </span>
+  }
+  return <button type="button" className="pp-change" onClick={toggle} aria-pressed={included}
+    aria-label={'Include ' + address + ', change ' + (old || 'empty') + ' to ' + (proposed || 'empty')} title={details}>
+    <span className="pp-mark" aria-hidden>
+      {included && <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor"
+        strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m3.5 8 3 3 6-6"/></svg>}
+    </span>
+    <span>
+      {included && old !== '' && <del>{old}</del>}
+      {included ? <span>{proposed || 'Clear'}</span> : <span>{old || 'Empty'}<small>Keep original</small></span>}
+    </span>
+  </button>
 }
 
 export function PastePatch({
   rows, start, onApply, onStartChange, example, caption = 'Spreadsheet',
+  isReadOnly, defaultSkipBlanks = false, defaultFillEmptyOnly = false,
 }: PastePatchProps) {
   const [row, column] = start
   const [draft, setDraft] = useState<Draft | null>(null)
-  const [skip, setSkip] = useState(false)
+  const [skip, setSkip] = useState(defaultSkipBlanks)
+  const [fill, setFill] = useState(defaultFillEmptyOnly)
+  const [excluded, setExcluded] = useState(new Set<string>())
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const input = useRef<HTMLInputElement>(null)
   const cancelButton = useRef<HTMLButtonElement>(null)
   const target = useRef<HTMLTableCellElement>(null)
   const applying = useRef(false)
+  const appliedRows = useRef<Matrix | null>(null)
   const preview = draft && draft.source === rows && draft.row === row && draft.column === column ? draft : null
-  const valid = rectangular(rows) && Number.isInteger(row) && Number.isInteger(column) &&
-    row >= 0 && row < rows.length && column >= 0 && column < rows[0].length
-  const anchor = valid ? columnLabel(column) + (row + 1) : '—'
+  const valid = validTable(rows, start)
+  const anchor = valid ? addressOf(row, column) : '—'
 
   useEffect(() => {
     if (draft && !preview) {
@@ -94,9 +226,13 @@ export function PastePatch({
   useEffect(() => {
     if (preview) {
       cancelButton.current?.focus({ preventScroll: true })
-      target.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" })
+      target.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
     }
   }, [preview])
+  useEffect(() => {
+    if (!draft && appliedRows.current !== rows) setMessage('')
+    appliedRows.current = null
+  }, [rows, row, column])
 
   function prepare(text: string) {
     setError('')
@@ -105,11 +241,11 @@ export function PastePatch({
     if (!valid) return
     try {
       const patch = parseTSV(text)
-      if (row + patch.length > rows.length || column + patch[0].length > rows[0].length) {
-        throw new Error('The ' + patch.length + ' × ' + patch[0].length + ' selection does not fit at ' + anchor + '. Choose a cell closer to the top left.')
-      }
+      checkBounds(rows, start, patch)
       applying.current = false
-      setSkip(false)
+      setSkip(defaultSkipBlanks)
+      setFill(defaultFillEmptyOnly)
+      setExcluded(new Set())
       setDraft({ source: rows, row, column, patch })
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not read the selection.')
@@ -123,13 +259,19 @@ export function PastePatch({
     prepare(event.clipboardData.getData('text/plain'))
   }
 
-  const counts: Record<Kind, number> = { replace: 0, add: 0, clear: 0, same: 0, skip: 0 }
-  const changes = preview?.patch.map((line, r) => line.map((value, c) => {
-    const change = compare(rows[row + r][column + c], value, skip)
-    counts[change.kind]++
-    return change
-  }))
-  const edits = counts.replace + counts.add + counts.clear
+  const plan = preview && planPaste(rows, start, preview.patch, {
+    skipBlanks: skip, fillEmptyOnly: fill, isReadOnly, exclude: excluded,
+  })
+  const edits = plan?.edits.length ?? 0
+
+  function toggle(address: string) {
+    setExcluded(previous => {
+      const next = new Set(previous)
+      if (previous.has(address)) next.delete(address)
+      else next.add(address)
+      return next
+    })
+  }
 
   function finish(status: string) {
     setDraft(null)
@@ -139,12 +281,16 @@ export function PastePatch({
   }
 
   function apply() {
-    if (!changes || applying.current || !edits) return
+    if (!plan || applying.current || !edits) return
+    let next: string[][]
+    try { next = applyEdits(rows, plan.edits) }
+    catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Review your selection again.')
+      setDraft(null)
+      return
+    }
     applying.current = true
-    const next = rows.map(line => [...line])
-    changes.forEach((line, r) => line.forEach((cell, c) => {
-      next[row + r][column + c] = cell.next
-    }))
+    appliedRows.current = next
     finish(edits + (edits === 1 ? ' cell updated.' : ' cells updated.'))
     onApply(next)
   }
@@ -177,11 +323,19 @@ export function PastePatch({
         </div>
         {showExample && <button className="pp-primary" type="button" disabled={!valid}
           onClick={() => prepare(example)}>Paste example</button>}
-        {preview && <label className="pp-skip"><input type="checkbox" checked={skip}
-          onChange={event => setSkip(event.target.checked)} />Skip blanks</label>}
+        {preview && <div className="pp-settings">
+          <label className="pp-skip"><input type="checkbox" checked={skip}
+            onChange={event => setSkip(event.target.checked)} />Skip blanks</label>
+          <label className="pp-skip"><input type="checkbox" checked={fill}
+            onChange={event => setFill(event.target.checked)} />Fill empty only</label>
+        </div>}
       </div>
       {!valid ? <p className="pp-error" role="alert">Provide a non-empty rectangular table and a valid start cell.</p> :
         error && <p className="pp-error" role="alert">{error}</p>}
+      {preview && <div className="pp-instructions">
+        <span>Toggle a change to keep its original value.</span>
+        {excluded.size > 0 && <button type="button" onClick={() => setExcluded(new Set())}>Reset choices</button>}
+      </div>}
       <div className="pp-scroll" role="region" aria-label="Table preview" tabIndex={0}>
         <table>
           <caption className="pp-sr">{caption}</caption>
@@ -192,16 +346,19 @@ export function PastePatch({
             <tr key={r}>
               <th scope="row" data-selected={r === row}>{r + 1}</th>
               {line.map((value, c) => {
-                const change = changes?.[r - row]?.[c - column]
+                const change = plan?.cells[r - row]?.[c - column]
                 const selected = row === r && column === c
-                const label = columnLabel(c) + (r + 1)
+                const label = addressOf(r, c)
+                const locked = isReadOnly?.(r, c)
                 return <td key={c} ref={selected ? target : undefined}
-                  data-anchor={selected && !preview} data-kind={change?.kind}>
-                  {change ? <ReviewCell change={change} /> :
-                    onStartChange && !preview ?
+                  data-anchor={selected && !preview} data-kind={change?.kind} data-protected={locked}>
+                  {change ? <ReviewCell cell={change} toggle={() => toggle(change.address)} /> :
+                    onStartChange && !preview && !locked ?
                       <button type="button" aria-label={'Start at ' + label + (value ? ', ' + value : ', empty')}
                         aria-pressed={selected} className="pp-cell" onClick={() => pick(r, c)}>{value}</button> :
-                      <span className="pp-cell">{value}</span>}
+                      <span className="pp-cell" title={locked ? 'Protected cell' : undefined}>
+                        {locked && <span className="pp-sr">Protected </span>}{value}
+                      </span>}
                 </td>
               })}
             </tr>
@@ -210,8 +367,8 @@ export function PastePatch({
       </div>
       <div className="pp-footer">
         <div className="pp-result" role="status" aria-live="polite" aria-atomic="true">
-          {preview ? kinds.filter(k => counts[k] > 0).map(k =>
-            <span key={k} data-kind={k}><b aria-hidden>{signs[k]}</b>{counts[k]} {names[k].toLowerCase()}</span>
+          {plan ? kinds.filter(k => plan.counts[k] > 0).map(k =>
+            <span key={k} data-kind={k}><b aria-hidden>{signs[k]}</b>{plan.counts[k]} {names[k].toLowerCase()}</span>
           ) : message || (onStartChange ? 'Choose a cell to set the paste origin.' : 'Paste a selection to review changes.')}
         </div>
         {preview && <div className="pp-actions">

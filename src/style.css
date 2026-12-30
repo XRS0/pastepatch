@@ -105,3 +105,26 @@
   .pp-result { font-size:12px }
   .pp-actions { margin-top:4px }
 }
+.pp [data-kind=locked] { --ink:#46526b; --wash:#edecf8; --symbol:#555177 }
+.pp .pp-settings,.pp .pp-instructions { display:flex; align-items:center; gap:20px; flex-wrap:wrap }
+.pp .pp-instructions { padding:0 22px 14px; color:var(--pp-mute); font-size:13px; gap:6px 18px; min-height:34px }
+.pp .pp-instructions button { color:var(--pp-primary); font-weight:600; text-decoration:underline; text-underline-offset:3px }
+.pp .pp-instructions button:focus-visible { outline-offset:3px }
+.pp .pp-change { white-space:pre-wrap; overflow-wrap:anywhere; text-align:start; gap:9px; padding:9px 13px; min-height:48px; color:inherit }
+.pp .pp-change small { display:block; font-size:11px; color:var(--pp-mute) }
+.pp button.pp-change:hover { background:#1b35580a }
+.pp button.pp-change:hover .pp-mark { outline:2px solid currentColor; outline-offset:1px }
+.pp .pp-mark { display:inline-grid; width:16px; height:16px; flex:none; place-items:center; border-radius:4px; background:white; border:1px solid var(--symbol) }
+.pp button[aria-pressed=true] .pp-mark { background:var(--symbol); color:white }
+.pp .pp-scroll { scrollbar-color:#aab8cf transparent; scroll-padding:32px 0 0 44px }
+.pp [data-protected=true] { color:var(--pp-mute) }
+.pp ::selection { background:var(--pp-selected); color:var(--pp-strong) }
+.pp input { caret-color:var(--pp-primary) }
+@media(max-width:620px) {
+  .pp .pp-instructions { padding:0 12px 10px; font-size:12px }
+  .pp .pp-settings { gap:8px 18px; font-size:13px }
+  .pp .pp-change { min-height:44px; padding:8px; gap:6px }
+}
+@media (forced-colors:active) {
+  .pp button[aria-pressed=true] .pp-mark { background:Highlight; color:HighlightText }
+}
