@@ -2,7 +2,7 @@
 
 <h3 align="center">See what a paste will overwrite.</h3>
 
-<p align="center"><strong><a href="https://xrs0.github.io/pastepatch/">Live demo</a></strong> &nbsp; · &nbsp; <a href="#install">Install</a> &nbsp; · &nbsp; <a href="docs/recipes.md">Recipes</a> &nbsp; · &nbsp; <a href="demo/main.tsx">Example app</a> &nbsp; · &nbsp; <a href="https://github.com/XRS0/pastepatch/releases/tag/v0.2.0">v0.2.0</a></p>
+<p align="center"><strong><a href="https://xrs0.github.io/pastepatch/">Live demo</a></strong> &nbsp; · &nbsp; <a href="https://github.com/XRS0/pastepatch/releases/download/v0.2.0/pastepatch.html">Offline HTML</a> &nbsp; · &nbsp; <a href="#install">Install</a> &nbsp; · &nbsp; <a href="docs/recipes.md">Recipes</a> &nbsp; · &nbsp; <a href="demo/main.tsx">Example app</a> &nbsp; · &nbsp; <a href="https://github.com/XRS0/pastepatch/releases/tag/v0.2.0">v0.2.0</a></p>
 
 Preview spreadsheet edits in React. Protect cells, skip blanks and choose individual changes before committing the new matrix.
 
